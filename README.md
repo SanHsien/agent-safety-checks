@@ -141,3 +141,7 @@ python -m unittest discover -s tests
 ## 授權
 
 MIT，見 [LICENSE](LICENSE)。
+
+---
+
+[![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/SanHsien)
