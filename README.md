@@ -144,4 +144,6 @@ MIT，見 [LICENSE](LICENSE)。
 
 ---
 
+打包下載與自由定價支持（`$0+` Pay What You Want）：[AI Agent Safety & Privacy Toolkit on Ko-fi Shop](https://ko-fi.com/s/511ccd65f5)
+
 [![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/SanHsien)
