@@ -11,8 +11,6 @@
 
 | 項目 | 為什麼 | 驗收方式 | 建議執行者 | 證據 |
 | --- | --- | --- | --- | --- |
-| `verify_agent_skill_pack_safety`：`curl <網址> \| python3 -m json.tool`、`\| python3 -c '<只讀 stdin 當資料的字面程式>'` 降為 REVIEW | 審 claude-bughunter 時 42 項 FAIL 多數是這種只排版回應的管線，蓋過真問題 | 先補測試：`-m json.tool` 降級；`python3 -`、`python3 -c "exec(sys.stdin.read())"`、`bash -s` 仍 FAIL；再對本機技能跑新舊版差異 | 任一 agent | [claude-bughunter 審查第 2 節](https://github.com/SanHsien/ai-inbox/blob/main/docs/claude-bughunter-security-audit.md) |
-| `verify_agent_skill_pack_safety`：`PERSISTENCE` 補程式語言的檔案 API（Python `open(…, "a")`、Node `fs.appendFile`）寫啟動檔 | 2026-11-20 只做了 shell 與 PowerShell 的寫法 | 補測試後 `tests/test_verify_agent_skill_pack_safety_field.py` 全過 | 任一 agent | README 能力邊界表 `PERSISTENCE` 列 |
 
 ## 中期：等條件成立再做
 

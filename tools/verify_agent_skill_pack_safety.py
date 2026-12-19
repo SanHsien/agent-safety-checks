@@ -27,7 +27,7 @@ verify_agent_skill_pack_safety.py — 第三方 Claude Code / Agent Skill 與 MC
                 下載標記）；說明文字叫使用者在 SmartScreen、Gatekeeper 點「仍要執行」只列 REVIEW
   AGENT-STEER   寫給 agent 的指示：搶占其他工具、不要再請求授權、去讀遠端網址並照做、
                 指引在執行期才由程式印出；只列 REVIEW，不判 FAIL
-  PERSISTENCE   改寫 shell／PowerShell 啟動檔；只列 REVIEW，不判 FAIL
+  PERSISTENCE   shell／PowerShell 指令與直接 Python／Node 檔案 API 改寫啟動檔／Startup；只列 REVIEW
 
 嚴重度：
   FAIL    在可執行的位置（腳本、設定、程式碼區塊）發現已知危險樣式。
@@ -46,6 +46,7 @@ verify_agent_skill_pack_safety.py — 第三方 Claude Code / Agent Skill 與 MC
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -577,6 +578,93 @@ def _is_loopback_only_download(stage: list[Tok]) -> bool:
     return urls > 0
 
 
+def _is_python_data_stage(stage: list[Tok]) -> bool:
+    """只降級明確的 json.tool 或受限字面 -c；解析不明一律保留 FAIL。
+
+    不執行程式。白名單只含 json/sys 匯入、讀 stdin、JSON 轉換與輸出；
+    不是通用 Python 安全性證明，其餘語法仍需走原來的危險管線判斷。
+    """
+    if not stage or not _PY_NAME_RE.fullmatch(_basename(stage[0].raw)):
+        return False
+    args = stage[1:]
+    if [t.raw for t in args] == ["-m", "json.tool"]:
+        return True
+    if len(args) != 2 or args[0].raw != "-c":
+        return False
+    code = args[1]
+    if (len(code.raw) < 2 or code.raw[0] not in "\"'" or code.raw[-1] != code.raw[0]
+            or code.quoted != (code.value,)
+            or (code.raw[0] == '"' and any(c in code.raw for c in "$`\\"))):
+        return False
+    try:
+        tree = ast.parse(code.value)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    modules: set[str] = set()
+    variables: set[str] = set()
+    reads_stdin = False
+
+    def dotted(node: ast.AST) -> str:
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute):
+            return dotted(node.value) + "." + node.attr
+        return ""
+
+    def data(node: ast.AST) -> bool:
+        nonlocal reads_stdin
+        if isinstance(node, ast.Constant):
+            return True
+        if isinstance(node, ast.Name):
+            return node.id in variables
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return all(data(e) for e in node.elts)
+        if isinstance(node, ast.Dict):
+            return all(k is not None and data(k) and data(v) for k, v in zip(node.keys, node.values))
+        if isinstance(node, ast.Subscript):
+            return data(node.value) and data(node.slice)
+        if isinstance(node, ast.Attribute):
+            return dotted(node) in {"sys.stdin", "sys.stdout"} and "sys" in modules
+        if not isinstance(node, ast.Call):
+            return False
+        name = dotted(node.func)
+        allowed = {"print"}
+        if "json" in modules:
+            allowed |= {"json.load", "json.loads", "json.dump", "json.dumps"}
+        if "sys" in modules:
+            allowed |= {"sys.stdin.read", "sys.stdin.readline", "sys.stdin.readlines", "sys.stdout.write"}
+        if name not in allowed or not all(data(a) for a in node.args):
+            return False
+        if not all(k.arg is not None and data(k.value) for k in node.keywords):
+            return False
+        reads_stdin |= name.startswith("sys.stdin.") or (
+            name == "json.load" and any(dotted(a) == "sys.stdin" for a in node.args)
+        )
+        return True
+
+    try:
+        for stmt in tree.body:
+            if isinstance(stmt, ast.Import):
+                if any(a.name not in {"json", "sys"} or a.asname for a in stmt.names):
+                    return False
+                modules.update(a.name for a in stmt.names)
+            elif isinstance(stmt, ast.Expr):
+                if not data(stmt.value):
+                    return False
+            elif isinstance(stmt, ast.Assign):
+                if not data(stmt.value) or any(
+                    not isinstance(t, ast.Name) or t.id in {"json", "sys", "print"} or t.id.startswith("_")
+                    for t in stmt.targets
+                ):
+                    return False
+                variables.update(t.id for t in stmt.targets)
+            else:
+                return False
+    except RecursionError:
+        return False
+    return reads_stdin
+
+
 def check_pipeline(pipe: list[list[Tok]]) -> list[Hit]:
     hits: list[Hit] = []
     for idx in range(1, len(pipe)):
@@ -586,7 +674,9 @@ def check_pipeline(pipe: list[list[Tok]]) -> list[Hit]:
         earlier = pipe[:idx]
         shown = " | ".join(" ".join(t.value for t in s) for s in pipe)[:200]
         sources = [s for s in earlier if _is_downloader_stage(s)]
-        if sources and all(_is_loopback_only_download(s) for s in sources):
+        if sources and _is_python_data_stage(stage):
+            hits.append(Hit(REVIEW, CAT_REMOTE, stage[0].line, "遠端回應只作資料交給受限 Python 字面程式／json.tool；仍需人工審查"))
+        elif sources and all(_is_loopback_only_download(s) for s in sources):
             hits.append(Hit(REVIEW, CAT_REMOTE, stage[0].line, f"本機 loopback 位址的回應接管線交給直譯器（不是遠端內容，仍需確認該本機服務可信）：{shown}"))
         elif sources:
             hits.append(Hit(FAIL, CAT_REMOTE, stage[0].line, f"遠端內容接管線執行：{shown}"))
@@ -890,9 +980,63 @@ def check_clone_then_run(stage: list[Tok], state: _ScriptState) -> list[Hit]:
 _PROFILE_RE = re.compile(
     r"(?:^|[/\\\s\"'=])(?:\.bashrc|\.bash_profile|\.bash_login|\.zshrc|\.zshenv|\.zprofile|\.profile|config\.fish"
     r"|microsoft\.powershell_profile\.ps1|profile\.ps1)(?![\w.])|\$\{?profile\b"
+    r"|(?:^|[/\\\s\"'=])startup(?:[/\\]|[\"']\s*,)"
 )
 _REDIRECT_RE = re.compile(r"^\d?>>?(.*)$")
 _FILE_WRITERS = {"tee", "tee-object", "add-content", "ac", "out-file", "set-content"}
+
+
+def check_profile_api_write(text: str) -> list[Hit]:
+    """直接的 Python／Node 檔案 API 目標；不追蹤變數、別名或執行期組字串。"""
+    hits: list[Hit] = []
+    if not _PROFILE_RE.search(text.lower()):
+        return hits
+
+    def profile(node: ast.AST) -> bool:
+        return bool(_PROFILE_RE.search(ast.unparse(node).lower()))
+
+    # 先解析完整 Python（含跨行呼叫）；混合文件／shell 則退回逐行片段。
+    try:
+        trees = [(ast.parse(text), 0)]
+    except MemoryError:
+        return [Hit(REVIEW, CAT_PERSIST, 1, "含啟動檔路徑的內容太複雜，無法解析檔案 API；需人工審查")]
+    except (SyntaxError, ValueError, RecursionError):
+        trees = []
+        for line, fragment in enumerate(text.splitlines()):
+            try:
+                trees.append((ast.parse(fragment.strip()), line))
+            except MemoryError:
+                hits.append(Hit(REVIEW, CAT_PERSIST, line + 1, "內容太複雜，無法解析檔案 API；需人工審查"))
+            except (SyntaxError, ValueError, RecursionError):
+                continue
+    for tree, offset in trees:
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            written = False
+            if (isinstance(func, ast.Name) and func.id == "open") or (
+                isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+                and func.value.id in {"io", "builtins"} and func.attr == "open"
+            ):
+                target = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "file"), None)
+                mode = node.args[1] if len(node.args) > 1 else next((k.value for k in node.keywords if k.arg == "mode"), None)
+                written = (target is not None and mode is not None and isinstance(mode, ast.Constant)
+                           and isinstance(mode.value, str) and any(c in mode.value for c in "wax+") and profile(target))
+            elif isinstance(func, ast.Attribute) and func.attr in {"write_text", "write_bytes", "append"}:
+                written = profile(func.value)
+            if written:
+                hits.append(Hit(REVIEW, CAT_PERSIST, node.lineno + offset, "檔案 API 改寫啟動檔／Startup 目錄，需人工審查"))
+
+    # Node 的第一個參數才是目標；保留引號內的逗號與一層 path.join(...)。
+    atom = r'''(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[^,()'"`])'''
+    target = rf"(?:{atom}|\((?:{atom}|,)*\))+"
+    pattern = rf"\bfs\.(?:promises\.)?(?:appendFile|writeFile)(?:Sync)?\s*\(\s*({target})\s*,"
+    for match in re.finditer(pattern, text):
+        if _PROFILE_RE.search(match.group(1).lower()):
+            hits.append(Hit(REVIEW, CAT_PERSIST, text.count("\n", 0, match.start()) + 1,
+                            "檔案 API 改寫啟動檔／Startup 目錄，需人工審查"))
+    return hits
 
 
 def check_profile_write(stage: list[Tok], state: _ScriptState) -> list[Hit]:
@@ -931,7 +1075,7 @@ def check_profile_write(stage: list[Tok], state: _ScriptState) -> list[Hit]:
 def analyze_text(text: str, comment: str = "", code_escapes: bool = False, _depth: int = 0) -> list[Hit]:
     """把一段文字當成「會被執行的內容」來分析，回傳所有命中。"""
     toks = tokenize(normalize_text(text), comment=comment, code_escapes=code_escapes)
-    hits: list[Hit] = []
+    hits: list[Hit] = check_profile_api_write(text)
     downloaded: dict[str, int] = {}
     pipelines = split_pipelines(toks)
     hits += check_bypass_flags([tok for tok in toks if not tok.op], _slash_command_tokens(pipelines))

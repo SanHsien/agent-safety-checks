@@ -251,6 +251,12 @@ class TestBypassFlagNormalization(unittest.TestCase):
 
 
 class TestRemoteExec(unittest.TestCase):
+    def test_python_data_parser_failure_keeps_remote_fail(self) -> None:
+        text = pipe(f"{CURL} {URL}", "python3 -c 'import sys; print(sys.stdin.read())'")
+        for error in (SyntaxError, ValueError, RecursionError, MemoryError):
+            with self.subTest(error=error), mock.patch.object(guard.ast, "parse", side_effect=error):
+                self.assertIn(guard.CAT_REMOTE, categories(guard.analyze_text(text)))
+
     def assert_remote(self, text: str, **kwargs) -> None:
         self.assertIn(guard.CAT_REMOTE, categories(guard.analyze_text(text, **kwargs)), text)
 
