@@ -371,6 +371,8 @@ class RedactTextTest(unittest.TestCase):
         self.assertEqual(sp.redact_text("ID A123456789 ok"), "ID [身分證] ok")
         self.assertEqual(sp.redact_text("card 4111 1111 1111 1111."), "card [卡號].")
         self.assertEqual(sp.redact_text("call 0912-345-678 now"), "call [手機] now")
+        self.assertEqual(sp.redact_text("call +886-912-345-678 now"), "call [手機] now")
+        self.assertEqual(sp.redact_text("call +886 0912 345 678 now"), "call [手機] now")
         self.assertEqual(sp.redact_text("mail bob.smith+x@example.co.uk!"), "mail [email]!")
 
     def test_id_and_card_numbers_drop_the_whole_image(self):
