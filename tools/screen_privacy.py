@@ -395,8 +395,31 @@ def scan_secrets(text: str) -> List[str]:
     return redact_secrets(text or "")[1]
 
 
+# Windows 內建 OCR 會在每個中文字之間插空白（「診 斷」），關鍵字與「密碼：」都會對不到
+_CJK_GAP = re.compile(r"(?<=[\u3400-\u9fff])[ \t]+(?=[\u3400-\u9fff:])")
+# 同一套 OCR 常把大寫 I、小寫 l、數字 1 讀混，「AKIA」「AIza」「glpat-」這類前綴因此失效
+_OCR_LOOKALIKES = (str.maketrans("l1|", "III"), str.maketrans("I1|", "lll"))
+
+
+def _join_cjk(text: str) -> str:
+    return _CJK_GAP.sub("", prepare_ocr_text(text))
+
+
+@functools.lru_cache(maxsize=8)
+def ocr_slip_hits(text: str) -> Tuple[str, ...]:
+    """修正常見 OCR 讀錯後才命中的機密標籤。只用來決定丟圖，不拿來遮文字。
+    形近字替換只比對有固定前綴的金鑰，泛用規則不套用，避免把一般文字變成假金鑰。"""
+    joined = _join_cjk(text or "")
+    hits = list(_redact_with(_SECRETS, joined)[1])
+    for table in _OCR_LOOKALIKES:
+        swapped = joined.translate(table)
+        if swapped != joined:
+            hits += _redact_with(_WRAP_JOIN_SECRETS, swapped)[1]
+    return tuple(dict.fromkeys(hits))
+
+
 def keyword_hits(text: str) -> List[str]:
-    lowered = prepare_ocr_text(text).lower()
+    lowered = _join_cjk(text).lower()
     return [kw for kw in SENSITIVE_KEYWORDS if kw.lower() in lowered]
 
 
@@ -464,6 +487,8 @@ def inspect_ocr_text(text: str) -> Tuple[bool, str]:
     if not text:
         return False, ACTION_PASS
     if scan_secrets(text):
+        return True, ACTION_DROP
+    if ocr_slip_hits(text):
         return True, ACTION_DROP
     # 截圖本身會帶著這些號碼送出去，只遮 OCR 文字沒有用：身分證、卡號一律丟棄整張圖
     if drop_image_pii_hits(text):
@@ -556,6 +581,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"action: {action}")
         if sensitive:
             reasons = (scan_secrets(text) or drop_image_pii_hits(text)
+                       or [f"{label}（修正 OCR 讀錯後命中）" for label in ocr_slip_hits(text)]
                        or ["敏感關鍵字達門檻：" + "、".join(keyword_hits(text))])
             print("reasons: " + "; ".join(reasons))
             print("（已丟棄，不輸出文字）")

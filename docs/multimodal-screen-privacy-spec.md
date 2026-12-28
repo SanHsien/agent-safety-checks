@@ -282,6 +282,7 @@ class IncognitoDetector:
 ### 5.2 機密憑證與 Token 正則規則表
 
 > **比對前處理（2026-11-21）**：OCR 文字先去掉不可見字元（保留換行與 tab）再做 NFKC，全形英數、零寬字元夾在金鑰中間都不能繞過。有固定前綴的金鑰（`WRAP_JOIN_SECRET_LABELS`：私鑰、Stripe、Anthropic、OpenAI、GitHub、AWS、Google、Slack、Supabase、npm、Hugging Face、SendGrid、GitLab、Webhook、JWT）若被折成兩行（兩行之間只有換行與行尾空白），接回後再比對一次；Bearer、帳密賦值、連線字串、Discord、Telegram 這類泛用規則不接行，避免把相鄰兩行的普通文字接成機密。金鑰中間被 OCR 插入空白（`ghp_ AbC…`）仍會漏抓。
+> **OCR 讀錯補救（2026-12-29）**：Windows 內建 OCR 實測會把 `AKIA` 讀成 `AKlA`，也會在每個中文字之間插空白（「診 斷」）。決定要不要丟圖時，另外用「去掉中文字間空白」與「`I`／`l`／`1` 互換」的版本再比對一次；互換只套用有固定前綴的金鑰。遮蔽輸出的文字不受影響。
 > **OCR 檔編碼**：`--ocr-file` 依 BOM 解 UTF-8／UTF-16／UTF-32，沒有 BOM 但一半是 NUL 時當 UTF-16（PowerShell 5 的 `>`、`Out-File` 預設寫 UTF-16LE）。以上都解不開（例如 cp950）就輸出 `action: drop_image` 並不印文字：關鍵字、機密都可能比對不到，無法判斷就丟圖。
 
 > **表格寫法與實際使用**：表格內的 `\|` 是 markdown 表格的跳脫，**實際使用時要改回 `|`**（程式常數 `SECRET_RULES` 是已還原的形式）。規則**依表格順序先到先遮**：`sk-ant-` 必須排在 `sk-` 前面，否則 Anthropic 金鑰會被 OpenAI 規則吃掉、`[Anthropic金鑰]` 標籤形同虛設。

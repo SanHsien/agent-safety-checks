@@ -355,6 +355,27 @@ class OcrSpecTest(unittest.TestCase):
                 self.assertIn(label, sp.scan_secrets(text))
                 self.assertEqual(sp.inspect_ocr_text(text), (True, "drop_image"))
 
+    def test_windows_ocr_misreadings_still_drop_the_image(self):
+        # 2026-12-29 用 Windows 內建 OCR 實際讀合成畫面得到的寫法：I 讀成 l、中文字之間插空白
+        for text, label in (
+            ("aws_access_key_id " + fake("AK", "lA", "lOSFODNN7EXAMPLE"), "AWS Access Key"),
+            ("key " + fake("A", "lza", "Sy", "x" * 33), "Google Cloud Key"),
+            ("token " + fake("g", "Ipat-", "x" * 24), "GitLab PAT"),
+            ("密 碼 ：" + fake("hunter2", "hunter2"), "明文密碼賦值"),
+        ):
+            with self.subTest(label=label):
+                self.assertEqual(sp.scan_secrets(text), [])
+                self.assertEqual(sp.ocr_slip_hits(text), (label,))
+                self.assertEqual(sp.inspect_ocr_text(text), (True, sp.ACTION_DROP))
+        self.assertEqual(sp.inspect_ocr_text("診 斷 證 明 與 處 方 箋"), (True, sp.ACTION_DROP))
+
+    def test_ocr_slip_rules_do_not_drop_ordinary_screens(self):
+        for text in ("第 0 行 專 案 說 明 build finished in 11 seconds", "All 111 tests passed | lint ok | skill list",
+                     "password: 請 輸 入 新 密 碼", "Illegal instruction 1l1I1l1I1l1I1l1I1l1I1l1I1l1I1l1I1l1I", "掛 號 完 成"):
+            with self.subTest(text=text):
+                self.assertEqual(sp.inspect_ocr_text(text), (False, sp.ACTION_PASS))
+        self.assertEqual(sp.redact_text("專 案 說 明"), "專 案 說 明")  # 輸出文字不變
+
     def test_exactly_two_keywords_drop_the_image(self):
         # 門檻是 2：只放三個關鍵字的樣本，門檻被改成 3 也不會發現
         self.assertEqual(sp.inspect_ocr_text("掛號 薪資單"), (True, sp.ACTION_DROP))

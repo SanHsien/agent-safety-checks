@@ -124,5 +124,12 @@
     "new": "            return True, \"CONTENT_HASH_MISMATCH\"",
     "tests": "test_verify_tool_call_firewall.py",
     "why": "內容雜湊不符仍放行"
+  },
+  {
+    "file": "tools/screen_privacy.py",
+    "old": "    if ocr_slip_hits(text):\n",
+    "new": "    if False:\n",
+    "tests": "test_screen_privacy.py",
+    "why": "OCR 讀錯的金鑰不丟圖"
   }
 ]
