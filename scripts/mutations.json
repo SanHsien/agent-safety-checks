@@ -1,0 +1,128 @@
+[
+  {
+    "file": "tools/screen_privacy.py",
+    "old": "    if scan_secrets(text):\n        return True, ACTION_DROP",
+    "new": "    if False:\n        return True, ACTION_DROP",
+    "tests": "test_screen_privacy.py",
+    "why": "OCR 讀到金鑰也不丟圖"
+  },
+  {
+    "file": "tools/screen_privacy.py",
+    "old": "    if drop_image_pii_hits(text):\n",
+    "new": "    if False:\n",
+    "tests": "test_screen_privacy.py",
+    "why": "身分證或卡號不丟圖"
+  },
+  {
+    "file": "tools/screen_privacy.py",
+    "old": "if len(keyword_hits(text)) >= KEYWORD_THRESHOLD:",
+    "new": "if len(keyword_hits(text)) > KEYWORD_THRESHOLD:",
+    "tests": "test_screen_privacy.py",
+    "why": "敏感關鍵字門檻多一個"
+  },
+  {
+    "file": "tools/screen_privacy.py",
+    "old": "    return total % 10 == 0",
+    "new": "    return True",
+    "tests": "test_screen_privacy.py",
+    "why": "卡號不驗檢查碼"
+  },
+  {
+    "file": "tools/screen_privacy.py",
+    "old": "return raw.decode(\"utf-8\", \"replace\").replace(\"\\x00\", \"\"), False",
+    "new": "return raw.decode(\"utf-8\", \"replace\").replace(\"\\x00\", \"\"), True",
+    "tests": "test_screen_privacy.py",
+    "why": "解不開的 OCR 檔當成可靠"
+  },
+  {
+    "file": "tools/verify_agent_skill_pack_safety.py",
+    "old": "    return 2 if incomplete else 0\n",
+    "new": "    return 0\n",
+    "tests": "test_verify_agent_skill_pack_safety.py",
+    "why": "沒掃完卻回通過"
+  },
+  {
+    "file": "tools/verify_agent_skill_pack_safety.py",
+    "old": "return [u for u in self.unscanned if not u.acknowledged]",
+    "new": "return []",
+    "tests": "test_verify_agent_skill_pack_safety.py",
+    "why": "未掃描檔不擋"
+  },
+  {
+    "file": "tools/verify_agent_skill_pack_safety.py",
+    "old": "found = any(r.fails() or (strict and r.reviews()) for r in reports)",
+    "new": "found = any(r.fails() for r in reports)",
+    "tests": "test_verify_agent_skill_pack_safety.py",
+    "why": "--strict 失效"
+  },
+  {
+    "file": "tools/verify_tool_call_firewall.py",
+    "old": "            if receipt_id in self.consumed_receipts:",
+    "new": "            if False:",
+    "tests": "test_verify_tool_call_firewall.py",
+    "why": "收據可以重放"
+  },
+  {
+    "file": "tools/verify_tool_call_firewall.py",
+    "old": "        if role not in self.allowed_roles:",
+    "new": "        if False:",
+    "tests": "test_verify_tool_call_firewall.py",
+    "why": "不檢查角色"
+  },
+  {
+    "file": "tools/verify_tool_call_firewall.py",
+    "old": "        if has_path_traversal(raw_path):\n            return False, \"PATH_TRAVERSAL\"",
+    "new": "        if False:\n            return False, \"PATH_TRAVERSAL\"",
+    "tests": "test_verify_tool_call_firewall.py",
+    "why": "允許 .. 越界路徑"
+  },
+  {
+    "file": "tools/verify_tool_call_firewall.py",
+    "old": "if TOOL_ACCESS[tool] == \"write\" or tool in self.write_tools:",
+    "new": "if tool in self.write_tools:",
+    "tests": "test_verify_tool_call_firewall.py",
+    "why": "內建寫入工具不需要收據"
+  },
+  {
+    "file": "tools/audit_oauth_credentials.py",
+    "old": "            if mode & 0o077:",
+    "new": "            if mode & 0o007:",
+    "tests": "test_audit_oauth_credentials.py",
+    "why": "群組可讀的憑證檔不報"
+  },
+  {
+    "file": "tools/verify_cloud_persistence_audit.py",
+    "old": "    return exit_code if completed else 2\n",
+    "new": "    return 0\n",
+    "tests": "test_verify_cloud_persistence_audit.py",
+    "why": "命中問題卻回通過"
+  },
+  {
+    "file": "tools/verify_cloud_persistence_audit.py",
+    "old": "            print(f\"[{'PASS' if safe else 'ALERT'}] MCP 規則檢查：{len(findings)} 筆命中\")\n            exit_code |= int(not safe)",
+    "new": "            print(f\"[{'PASS' if safe else 'ALERT'}] MCP 規則檢查：{len(findings)} 筆命中\")",
+    "tests": "test_verify_cloud_persistence_audit.py",
+    "why": "MCP 設定命中不影響結束碼"
+  },
+  {
+    "file": "tools/audit_oauth_credentials.py",
+    "old": "    if errors or (args.strict and warns):",
+    "new": "    if errors:",
+    "tests": "test_audit_oauth_credentials.py",
+    "why": "--strict 失效"
+  },
+  {
+    "file": "tools/audit_oauth_credentials.py",
+    "old": "        if state == \"tracked\":",
+    "new": "        if False:",
+    "tests": "test_audit_oauth_credentials.py",
+    "why": "憑證被 git 追蹤不報"
+  },
+  {
+    "file": "tools/verify_tool_call_firewall.py",
+    "old": "            return False, \"CONTENT_HASH_MISMATCH\"",
+    "new": "            return True, \"CONTENT_HASH_MISMATCH\"",
+    "tests": "test_verify_tool_call_firewall.py",
+    "why": "內容雜湊不符仍放行"
+  }
+]

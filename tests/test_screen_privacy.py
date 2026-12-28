@@ -355,6 +355,11 @@ class OcrSpecTest(unittest.TestCase):
                 self.assertIn(label, sp.scan_secrets(text))
                 self.assertEqual(sp.inspect_ocr_text(text), (True, "drop_image"))
 
+    def test_exactly_two_keywords_drop_the_image(self):
+        # 門檻是 2：只放三個關鍵字的樣本，門檻被改成 3 也不會發現
+        self.assertEqual(sp.inspect_ocr_text("掛號 薪資單"), (True, sp.ACTION_DROP))
+        self.assertEqual(sp.inspect_ocr_text("掛號"), (False, sp.ACTION_PASS))
+
     def test_keyword_threshold(self):
         self.assertEqual(sp.inspect_ocr_text("診斷證明已出"), (False, "pass"))  # 只有 1 個
         self.assertEqual(sp.inspect_ocr_text("診斷 與 處方 與 掛號"), (True, "drop_image"))

@@ -99,6 +99,12 @@ class TestVerifyToolCallFirewall(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(code, "ALLOWED")
 
+    def test_built_in_write_tools_need_a_receipt_even_if_left_out_of_write_tools(self) -> None:
+        # write_tools 只能追加，不能把內建寫入工具拿掉
+        fw = ToolCallFirewall(allowed_roles=("implementer",), allowed_roots=("src/",), write_tools=())
+        call = dict(tool="write_file", role="implementer", path="src/x", content="x")
+        self.assertEqual(fw.verify_call(call)[1], "MISSING_RECEIPT")
+
     def test_replayed_receipt_is_blocked(self) -> None:
         call = {
             "tool": "write_file",

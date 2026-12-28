@@ -33,3 +33,7 @@ jobs:
 
       - name: Unit tests
         run: python -m unittest discover -s tests -v
+
+      # 把判斷邏輯故意改壞，測試必須變紅；清單在 scripts/mutations.json
+      - name: Mutation check
+        run: python scripts/mutation_check.py

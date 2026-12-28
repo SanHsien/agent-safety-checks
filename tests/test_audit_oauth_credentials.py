@@ -629,6 +629,17 @@ class NoLeakCliTest(unittest.TestCase):
         for f in data["findings"]:
             self.assertEqual(set(f), {"level", "code", "file", "message"})
 
+    def test_strict_turns_a_lone_warning_into_exit_1(self):
+        # 只有 WARN、沒有 ERROR 時才看得出 --strict 有沒有作用
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / ".codex" / "config.toml"
+            config.parent.mkdir()
+            config.write_text('bind = "myproxy.lan:80"\n', encoding="utf-8")
+            plain = self.run_cli("--home", tmp, "--json")
+            stats = json.loads(plain.stdout)
+            self.assertEqual((stats["errors"], stats["warnings"], plain.returncode), (0, 1, 0), stats)
+            self.assertEqual(self.run_cli("--home", tmp, "--strict").returncode, 1)
+
     def test_strict_output_has_no_secret_values(self):
         self.assert_no_sentinel(self.run_cli("--strict"))
 

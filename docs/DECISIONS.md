@@ -9,3 +9,10 @@
 ## 2026-12-26：測試只在 Windows 跑
 
 本 repo 只維護 Windows（維護者 2026-12-22 的決定）。單元測試不再跑 Ubuntu，Windows 那份跑的是同一組測試。
+
+## 2026-12-29：改壞測試（mutation）改成可重跑的清單
+
+- 鐵律 3 原本靠每次手動改壞再跑測試，沒有留下紀錄，日後改測試時漏掉也不會知道。現在把關鍵判斷寫進 `scripts/mutations.json`，CI 每次重跑。
+- 第一次執行就找到三處沒有測試保護的判斷：OCR 敏感關鍵字的門檻值、`write_tools` 拿掉內建寫入工具時仍須附收據、`audit_oauth_credentials --strict` 只有警告時要回 1。三處的程式本來就是對的，補的是測試。
+- 觀念來自 [Hao0321/claude-skill-code-cleanup](https://github.com/Hao0321/claude-skill-code-cleanup)（MIT，作者 Hao0321）的 `mutation_check`：`old` 必須剛好出現一次，否則視為清單過期。感謝作者。本 repo 的程式自行撰寫，沒有複製程式碼，也沒有安裝該套件；另外加上「改完語法錯誤不算抓到」「未改動時測試就紅則判無法判斷」。
+- 只收關鍵判斷，不追求全面覆蓋；抓到只代表那一處有測試保護，不代表工具沒有漏洞。

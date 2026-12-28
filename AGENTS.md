@@ -6,7 +6,7 @@
 
 1. **安全檢查無法判斷就判失敗。** 讀不到、解析失敗、輸入是空的、欄位型別不對、有檔案沒掃到，一律不得回 0／PASS。寧可誤擋，不可誤放。
 2. **每個反例都要變成回歸測試。** 發現漏報或誤報，先寫會紅的測試，再修判斷邏輯。
-3. **改判斷邏輯要做 mutation 確認有測試會紅。** 把判斷條件反轉或刪掉一條規則，至少一個測試要失敗；沒有紅的測試就是沒在保護那條邏輯，補測試。
+3. **改判斷邏輯要做 mutation 確認有測試會紅。** 把判斷條件反轉或刪掉一條規則，至少一個測試要失敗；沒有紅的測試就是沒在保護那條邏輯，補測試。關鍵判斷寫進 `scripts/mutations.json`，用 `python scripts/mutation_check.py` 重跑（約 15 秒，CI 也會跑）；`old` 對不上原始碼會報過期，要跟著改。
 4. **不輸出機密內容。** 錯誤訊息與報告不回顯 token、金鑰、原始輸入片段。
 5. **只用標準函式庫。** 不加第三方相依；跨平台（Windows／Linux）都要能跑。
 6. **工具說明要照實寫能力邊界。** 新增或修改偵測行為，同步更新 README 的「能力邊界」與 ROADMAP。
@@ -32,6 +32,7 @@
 ```
 tools/    五支檢查工具（各自獨立，單檔可執行）
 tests/    對應的 unittest；test_cli_help_encoding.py 檢查所有工具的 --help
+scripts/  mutation_check.py：把工具故意改壞、確認測試會紅；清單在 mutations.json
 docs/     multimodal-screen-privacy-spec.md（screen_privacy.py 的規範，以程式為準）
 .github/workflows/ci.yml       測試（windows，Python 3.11）
 .github/workflows/codeql.yml   CodeQL（python、actions）
