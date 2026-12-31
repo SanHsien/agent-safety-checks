@@ -152,5 +152,40 @@
     "new": "        if False:",
     "tests": "test_verify_tool_call_firewall.py",
     "why": "停用 run_command 外連主機白名單檢查"
+  },
+  {
+    "file": "tools/verify_tool_call_firewall.py",
+    "old": "                if flag in _SHORT_OPAQUE_FLAGS[tool]:",
+    "new": "                if False:",
+    "tests": "test_verify_tool_call_firewall.py",
+    "why": "curl -K／wget -i 從檔案取目標被放行"
+  },
+  {
+    "file": "tools/verify_tool_call_firewall.py",
+    "old": "            elif any(flag.startswith(name) for flag in _LONG_OPAQUE_FLAGS):",
+    "new": "            elif False:",
+    "tests": "test_verify_tool_call_firewall.py",
+    "why": "--resolve／--connect-to 改變實際連線目的地被放行"
+  },
+  {
+    "file": "tools/verify_tool_call_firewall.py",
+    "old": "    if runs_shell:\n",
+    "new": "    if False:\n",
+    "tests": "test_verify_tool_call_firewall.py",
+    "why": "bash -c 內層指令沒有檢查"
+  },
+  {
+    "file": "tools/verify_tool_call_firewall.py",
+    "old": "    for inner in nested:\n",
+    "new": "    for inner in ():\n",
+    "tests": "test_verify_tool_call_firewall.py",
+    "why": "$( ) 與反引號內的指令沒有檢查"
+  },
+  {
+    "file": "tools/verify_tool_call_firewall.py",
+    "old": "        elif ch in \";|&()\\r\\n\":",
+    "new": "        elif ch in \"\\r\\n\":",
+    "tests": "test_verify_tool_call_firewall.py",
+    "why": "; 與 | 後面的指令沒有檢查"
   }
 ]

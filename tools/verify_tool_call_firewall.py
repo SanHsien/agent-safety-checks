@@ -20,7 +20,6 @@ import hashlib
 import ipaddress
 import json
 import re
-import shlex
 import sys
 import unicodedata
 from pathlib import Path, PureWindowsPath
@@ -83,15 +82,43 @@ _SCHEME_URL_RE = re.compile(r"(?i)(?:https?|ftp|ftps|ws|wss|sftp)://[^\s'\"<>|;&
 _HOSTNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$")
 _IPV4_DOTTED_RE = re.compile(r"^\d+\.\d+\.\d+\.\d+$")
 _OBFUSCATED_IP_RE = re.compile(r"^(?:0x[0-9a-f]+|\d+)$", re.IGNORECASE)
-_NET_COMMANDS = frozenset({"curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod"})
-_NET_VALUE_FLAGS = frozenset({
-    "-h", "--header", "-o", "--output", "-d", "--data", "--data-raw", "--data-binary",
-    "-x", "--request", "-u", "--user", "-a", "--user-agent", "-e", "--referer",
-    "-b", "--cookie", "-c", "--cookie-jar", "-t", "--tries", "--connect-timeout",
-    "--max-time", "-f", "--form", "-outfile", "-method", "-headers", "-body",
-    "-contenttype", "-timeoutsec", "-useragent",
+_KNOWN_SCHEME_RE = re.compile(r"(?i)^(?:https?|ftps?|wss?|sftp|socks[45][ah]?):/*")
+_NET_ALIASES = {"invoke-webrequest": "iwr", "invoke-restmethod": "irm"}
+_NET_COMMANDS = frozenset({"curl", "wget", "iwr", "irm"})
+# 看到這些字就把帶空白的參數當成另一段指令再解析一次。
+_SHELL_WORDS = frozenset({
+    "bash", "sh", "zsh", "dash", "cmd", "powershell", "pwsh", "wsl", "eval", "iex",
+    "invoke-expression", "invoke-command", "icm", "start-process", "saps", "start", "watch", "xargs",
 })
-_OPAQUE_HOST_CHARS = frozenset("$%{}`\\")
+# 參數裡出現 curl／wget 只是套件名或搜尋字，不是在執行它。
+_NAME_ONLY_COMMANDS = frozenset({
+    "pip", "pip3", "npm", "winget", "choco", "scoop", "apt", "apt-get", "brew",
+    "which", "where", "man", "grep", "rg", "get-command", "gcm",
+})
+# 只列「帶值且值不影響連線目的地」的選項；沒列到的選項，後面的字一律當成目標檢查（寧可誤擋）。
+_SHORT_VALUE_FLAGS = {"curl": "AbcCdDeEFHmoPQrtTuUwXyYz", "wget": "aADIloOPQRtTUwX"}
+_SHORT_TARGET_FLAGS = {"curl": "x", "wget": "B"}
+_SHORT_OPAQUE_FLAGS = {"curl": "K", "wget": "ei"}
+_LONG_VALUE_FLAGS = frozenset({
+    "header", "output", "output-dir", "data", "data-raw", "data-binary", "data-ascii", "data-urlencode", "json",
+    "request", "user", "user-agent", "referer", "cookie", "cookie-jar", "connect-timeout", "max-time", "form",
+    "form-string", "write-out", "retry", "retry-delay", "retry-max-time", "max-redirs", "limit-rate", "range",
+    "upload-file", "cacert", "capath", "cert", "key", "proxy-user", "proxy-header", "oauth2-bearer", "dump-header",
+    "output-document", "output-file", "directory-prefix", "tries", "timeout", "wait", "waitretry", "level",
+    "password", "http-user", "http-password", "post-data", "post-file", "method", "body-data", "body-file",
+    "accept", "reject", "max-redirect", "read-timeout", "dns-timeout", "load-cookies", "save-cookies",
+})
+_LONG_OPAQUE_FLAGS = ("resolve", "connect-to", "config", "unix-socket", "abstract-unix-socket", "dns-servers",
+                      "input-file", "execute")
+_PS_VALUE_PARAMS = (
+    "outfile", "method", "custommethod", "headers", "body", "contenttype", "timeoutsec", "useragent", "infile",
+    "credential", "sessionvariable", "websession", "transferencoding", "maximumredirection", "maximumretrycount",
+    "retryintervalsec", "token", "authentication", "form", "certificatethumbprint", "certificate", "httpversion",
+    "sslprotocol", "connectiontimeoutseconds", "operationtimeoutseconds", "erroraction", "errorvariable", "outvariable",
+)
+_PS_OPAQUE_PARAMS = ("unixsocket", "pipename")
+_OPAQUE_HOST_CHARS = frozenset("$%{}`\\^")
+_MAX_NESTING = 8
 
 
 def normalize_host(raw: str) -> Optional[str]:
@@ -145,116 +172,230 @@ def is_host_allowed(host: str, allowed_hosts: Sequence[str]) -> bool:
     return False
 
 
-def _parse_url_authority(url: str) -> Tuple[Optional[str], bool]:
-    if any(ch in url for ch in _OPAQUE_HOST_CHARS):
-        return None, True
+def _parse_target(target: str) -> Optional[str]:
+    """取出網址或裸目標的主機；無法確定實際會連到哪裡時回傳 None。"""
+    target = target.strip()
+    if any(ch.isspace() or ch in "'\"" for ch in target):
+        return None
+    rest = _KNOWN_SCHEME_RE.sub("", target, count=1)
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    if not authority or any(ch in _OPAQUE_HOST_CHARS for ch in authority):
+        return None
     try:
-        parts = urlsplit(url)
+        host = urlsplit("http://" + authority).hostname
     except ValueError:
-        return None, True
-    if not parts.hostname:
-        return None, True
-    canon = normalize_host(parts.hostname)
-    if canon is None:
-        return None, True
-    return canon, False
+        return None
+    return normalize_host(host) if host else None
 
 
-def _parse_bare_target(token: str) -> Tuple[Optional[str], bool]:
-    tok = token.strip().strip("'\"")
-    if not tok:
-        return None, False
-    if any(ch in tok for ch in _OPAQUE_HOST_CHARS):
-        return None, True
-    if "://" in tok:
-        return _parse_url_authority(tok)
-    if tok.startswith(("/", ".", "\\")) or (len(tok) >= 2 and tok[1] == ":" and tok[0].isalpha()):
-        return None, False
-    candidate = "http://" + tok
-    try:
-        parts = urlsplit(candidate)
-    except ValueError:
-        return None, True
-    raw_host = parts.hostname or ""
-    if not raw_host:
-        return None, False
-    # 必須看起來像 IP、localhost 或含點域名才當成網路目標，避免誤判普通檔名
-    looks_net = (
-        raw_host.lower() == "localhost"
-        or "." in raw_host
-        or ":" in raw_host
-        or bool(_OBFUSCATED_IP_RE.match(raw_host))
-    )
-    if not looks_net:
-        return None, False
-    canon = normalize_host(raw_host)
-    if canon is None:
-        return None, True
-    return canon, False
+def _read_balanced(text: str, start: int) -> int:
+    """回傳與 text[start] 括號配對的結尾位置；沒有配對回 -1。"""
+    opener = text[start]
+    closer = ")" if opener == "(" else "}"
+    depth, quote, i = 0, "", start
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == "\\" and quote == '"':
+                i += 1
+            elif ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch == opener:
+            depth += 1
+        elif ch == closer:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
 
 
-def extract_command_hosts(command: str) -> Tuple[List[str], bool]:
+def _split_command(command: str) -> Tuple[List[List[str]], List[str], bool]:
+    """把指令切成多段字詞；另回傳內嵌的子指令，以及引號與括號是否都成對。
+
+    bash、PowerShell、cmd 的跳脫規則不同，反斜線、`^` 與反引號留在字詞裡，由後面的檢查當成無法判讀。
+    """
+    text = re.sub(r"[\\`^]\r?\n", " ", command)
+    segments: List[List[str]] = [[]]
+    nested: List[str] = []
+    word: Optional[str] = None
+    quote, skip_next, i = "", False, 0
+
+    def flush() -> None:
+        nonlocal word, skip_next
+        if word is not None:
+            if not skip_next:
+                segments[-1].append(word)
+            skip_next = False
+            word = None
+
+    while i < len(text):
+        ch = text[i]
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+            else:
+                word = (word or "") + ch
+        elif ch == "\\" and text[i + 1:i + 2] == '"':
+            word = (word or "") + '"'
+            i += 1
+        elif ch in "$@" and text[i + 1:i + 2] in ("(", "{") and (ch == "$" or not quote):
+            end = _read_balanced(text, i + 1)
+            if end < 0:
+                return segments, nested, False
+            nested.append(text[i + 2:end])
+            word = (word or "") + text[i:end + 1]
+            i = end
+        elif ch == "`" and "`" in text[i + 1:]:
+            end = text.index("`", i + 1)
+            nested.append(text[i + 1:end])
+            word = (word or "") + text[i:end + 1]
+            i = end
+        elif quote:
+            if ch == quote:
+                quote = ""
+            else:
+                word = (word or "") + ch
+        elif ch in "'\"":
+            quote = ch
+            word = word or ""
+        elif ch in "<>":
+            if word is not None and word.isdigit():
+                word = None
+            flush()
+            while text[i + 1:i + 2] in ("<", ">", "&"):
+                i += 1
+            skip_next = True
+        elif ch in ";|&()\r\n":
+            flush()
+            skip_next = False
+            segments.append([])
+        elif ch.isspace():
+            flush()
+        else:
+            word = (word or "") + ch
+        i += 1
+    flush()
+    return segments, nested, not quote
+
+
+def _command_names(word: str) -> Set[str]:
+    """字詞可能代表的指令名稱：反斜線可能是路徑分隔，也可能是跳脫字元。"""
+    names = set()
+    for variant in (word.replace("\\", "/"), re.sub(r"[\\^`]", "", word)):
+        name = variant.rsplit("/", 1)[-1].lstrip("{&.").lower()
+        name = name[:-4] if name.endswith(".exe") else name
+        names.add(_NET_ALIASES.get(name, name))
+    return names
+
+
+def _powershell_targets(args: Sequence[str]) -> Tuple[List[str], bool]:
+    targets: List[str] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if not arg.startswith("-"):
+            targets.append(arg)
+            continue
+        name, colon, value = arg[1:].lower().partition(":")
+        if any(p.startswith(name) for p in _PS_OPAQUE_PARAMS):
+            return targets, True
+        if any(p.startswith(name) for p in _PS_VALUE_PARAMS) and not "proxy".startswith(name):
+            i += 0 if colon else 1
+        elif colon and value not in ("$true", "$false"):
+            targets.append(value)
+    # Uri 是必填；看不到就是從管線或變數來的。
+    return targets, not targets
+
+
+def _posix_targets(tool: str, args: Sequence[str]) -> Tuple[List[str], bool]:
+    targets: List[str] = []
+    i, only_targets = 0, False
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if only_targets or not arg.startswith("-"):
+            targets.append(arg)
+        elif arg == "--":
+            only_targets = True
+        elif arg.startswith("--"):
+            name, equals, value = arg[2:].partition("=")
+            if name in _LONG_VALUE_FLAGS:
+                i += 0 if equals else 1
+            elif any(flag.startswith(name) for flag in _LONG_OPAQUE_FLAGS):
+                return targets, True
+            elif equals:
+                targets.append(value)
+        elif re.match(r"(?i)-(?:uri|proxy):", arg):
+            # Windows PowerShell 5 的 curl／wget 是 Invoke-WebRequest 的別名。
+            targets.append(arg.split(":", 1)[1])
+        else:
+            pos = 1
+            while pos < len(arg):
+                flag, rest = arg[pos], arg[pos + 1:]
+                pos += 1
+                if flag in _SHORT_OPAQUE_FLAGS[tool]:
+                    return targets, True
+                if tool == "wget" and flag == "n":
+                    pos += 1
+                elif flag in _SHORT_VALUE_FLAGS[tool]:
+                    i += 0 if rest else 1
+                    break
+                elif flag in _SHORT_TARGET_FLAGS[tool]:
+                    if rest:
+                        targets.append(rest)
+                    break
+    return targets, False
+
+
+def extract_command_hosts(command: str, _depth: int = 0) -> Tuple[List[str], bool]:
     """從 shell 指令靜態萃取外連主機清單與是否存在無法判讀（opaque）之目標。"""
+    if _depth > _MAX_NESTING:
+        return [], True
     hosts: List[str] = []
     has_opaque = False
-    for match in _SCHEME_URL_RE.finditer(command):
-        canon, opaque = _parse_url_authority(match.group(0))
-        if opaque:
+
+    def add(host: Optional[str]) -> None:
+        nonlocal has_opaque
+        if host is None:
             has_opaque = True
-        elif canon is not None and canon not in hosts:
-            hosts.append(canon)
+        elif host not in hosts:
+            hosts.append(host)
 
-    try:
-        tokens = shlex.split(command, posix=True)
-    except ValueError:
-        tokens = command.split()
+    for match in _SCHEME_URL_RE.finditer(command):
+        add(_parse_target(match.group(0)))
 
-    i = 0
-    while i < len(tokens):
-        base = Path(tokens[i].replace("\\", "/")).name.lower()
-        if base.endswith(".exe"):
-            base = base[:-4]
-        if base in _NET_COMMANDS:
-            j = i + 1
-            while j < len(tokens):
-                tok = tokens[j]
-                if tok in ("|", "||", "&&", ";"):
-                    break
-                low = tok.lower()
-                if low == "-uri" or low == "--url":
-                    if j + 1 < len(tokens):
-                        canon, opaque = _parse_bare_target(tokens[j + 1])
-                        if opaque:
-                            has_opaque = True
-                        elif canon is not None and canon not in hosts:
-                            hosts.append(canon)
-                        j += 2
-                        continue
-                    has_opaque = True
-                    break
-                if low.startswith("--url="):
-                    canon, opaque = _parse_bare_target(tok.split("=", 1)[1])
-                    if opaque:
-                        has_opaque = True
-                    elif canon is not None and canon not in hosts:
-                        hosts.append(canon)
-                    j += 1
-                    continue
-                if low in _NET_VALUE_FLAGS:
-                    j += 2
-                    continue
-                if tok.startswith("-"):
-                    j += 1
-                    continue
-                canon, opaque = _parse_bare_target(tok)
-                if opaque:
-                    has_opaque = True
-                elif canon is not None and canon not in hosts:
-                    hosts.append(canon)
-                j += 1
-            i = j
+    segments, nested, balanced = _split_command(command)
+    if not balanced and re.search(r"(?i)curl|wget|iwr|irm|invoke-", command):
+        has_opaque = True
+    named = [[_command_names(word) for word in words] for words in segments]
+    runs_shell = any(names & _SHELL_WORDS for row in named for names in row)
+    if runs_shell:
+        nested.extend(word for words in segments for word in words if any(ch.isspace() for ch in word))
+
+    for words, row in zip(segments, named):
+        if row and row[0] & _NAME_ONLY_COMMANDS and not runs_shell:
             continue
-        i += 1
+        for index, names in enumerate(row):
+            tool = next(iter(names & _NET_COMMANDS), None)
+            if tool is None:
+                continue
+            args = words[index + 1:]
+            targets, opaque = _powershell_targets(args) if tool in ("iwr", "irm") else _posix_targets(tool, args)
+            # xargs 的目標來自標準輸入，指令文字裡看不到。
+            has_opaque = has_opaque or opaque or any("xargs" in earlier for earlier in row[:index])
+            for target in targets:
+                add(_parse_target(target))
+            break
+
+    for inner in nested:
+        inner_hosts, inner_opaque = extract_command_hosts(inner, _depth + 1)
+        has_opaque = has_opaque or inner_opaque
+        for host in inner_hosts:
+            add(host)
     return hosts, has_opaque
 
 
