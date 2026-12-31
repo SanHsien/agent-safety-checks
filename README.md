@@ -97,6 +97,7 @@ python -m unittest discover -s tests
 - 單次使用只在單次執行（單一行程、單一批次檔）內記錄，不跨行程持久化。
 - 只認內建的五種工具名稱與各自的欄位白名單。路徑在驗證當下 `resolve()`（會跟著符號連結與 junction），但驗證與實際執行之間連結被換掉（TOCTOU）擋不住。
 - 路徑拒絕：`..`、絕對／UNC／磁碟機路徑、`:`（替代資料串流）、結尾點或空白、8.3 短名、保留裝置名（含 `CONIN$`、`CONOUT$`、`COM0`～`COM9`、`COM¹`～`COM³`、`LPT` 同組）、控制字元、`<>"|?*`，以及看起來像 `/ \ . :` 的 Unicode 字元（全形、`∕`、`¥`、`₩` 等；Windows ANSI best-fit 會把它們轉成真的分隔符）。
+- 選配 `allowed_hosts`（`ToolCallFirewall(..., allowed_hosts=...)` 或 `--verify-calls` JSON 頂層 `"allowed_hosts"` 欄；未設時維持相容不啟用；觀念借鑑 `huggingface/safeagents`，Apache-2.0，純獨立實作，未複製程式碼）：在消費審批收據前檢查 `run_command` 內的 URL 與 `curl`／`wget`／`iwr`／`irm` 裸主機目標，阻擋未列於白名單的主機、userinfo 偽裝、反斜線、混淆整數／十六進位／八進位 IPv4 與變數插值（回 `UNKNOWN_OUTBOUND_HOST`，不回顯原始網址）；`*.domain` 採嚴格點邊界比對，`[::ffff:127.0.0.1]` 還原為 IPv4 比對。**抓不到**：執行期才組裝的網址、非網路 CLI 關鍵字的直譯器腳本內連線（例如 `python -c "urllib..."`）、DNS rebinding。
 - 驗證檔裡同一物件有重複鍵一律回 2：取第一個值與取最後一個值的執行端會看到不同的呼叫。
 - 反斜線一律當路徑分隔符正規化；在 Linux 上 `src\a.py` 其實是工作區根目錄下的單一檔名，執行端若不做同樣正規化會寫到別處。允許的根目錄本身（`src`）也算在範圍內。
 - trace 分析是算術去重，不判斷 span 內容是否可信。

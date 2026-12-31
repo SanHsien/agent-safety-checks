@@ -131,5 +131,26 @@
     "new": "    if False:\n",
     "tests": "test_screen_privacy.py",
     "why": "OCR 讀錯的金鑰不丟圖"
+  },
+  {
+    "file": "tools/verify_tool_call_firewall.py",
+    "old": "            if has_opaque or any(not is_host_allowed(h, self.allowed_hosts) for h in hosts):",
+    "new": "            if any(not is_host_allowed(h, self.allowed_hosts) for h in hosts):",
+    "tests": "test_verify_tool_call_firewall.py",
+    "why": "無法靜態判讀的外連目標放行"
+  },
+  {
+    "file": "tools/verify_tool_call_firewall.py",
+    "old": "            if base is not None and canon.endswith(\".\" + base):",
+    "new": "            if base is not None and canon.endswith(base):",
+    "tests": "test_verify_tool_call_firewall.py",
+    "why": "萬用字元網域比對少了點邊界檢查"
+  },
+  {
+    "file": "tools/verify_tool_call_firewall.py",
+    "old": "        if tool == \"run_command\" and self.allowed_hosts is not None:",
+    "new": "        if False:",
+    "tests": "test_verify_tool_call_firewall.py",
+    "why": "停用 run_command 外連主機白名單檢查"
   }
 ]

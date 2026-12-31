@@ -3,11 +3,13 @@
 """
 Tool Call Firewall & Agent Trace Span Deduplicator (verify_tool_call_firewall.py)
 ---------------------------------------------------------------------------------
-借鑑 rohitg00/ai-engineering-from-scratch 之 03 · Tool Call Firewall 與 02 · Agent Trace Debugger：
+借鑑 rohitg00/ai-engineering-from-scratch 之 03 · Tool Call Firewall 與 02 · Agent Trace Debugger，
+以及 huggingface/safeagents（Apache-2.0）之未知外連主機檢查概念（純獨立實作，未複製程式碼）：
 1. 綁定請求內容雜湊之單次審批收據驗證器（Request-Bound Single-Use Approval Receipt）：
    - 攔截審批後竄改寫入內容或路徑（TOCTOU Modification / Digest Mismatch）
    - 攔截同一張審批收據重放攻擊（Single-Use Replay Defense）
    - 攔截未授權角色與路徑穿越（Path Traversal / Unauthorized Root）
+   - 選配外連主機白名單（allowed_hosts）：攔截 run_command 內未列於白名單的主機與無法靜態判讀的目標
 2. Agent Trace 父子 Span 時間與 Token 去重分析器（Trace Span Deduplicator）：
    - 合併重疊子區間（Interval Union），扣除子 Span 重疊執行時間以算出真實 Exclusive Duration
    - 扣除父子重複計算之 Token，算出 Exclusive Tokens 與不重複總 Token 消耗
@@ -15,11 +17,15 @@ Tool Call Firewall & Agent Trace Span Deduplicator (verify_tool_call_firewall.py
 
 import argparse
 import hashlib
+import ipaddress
 import json
+import re
+import shlex
 import sys
 import unicodedata
 from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from urllib.parse import urlsplit
 
 if sys.stdout and hasattr(sys.stdout, "reconfigure"):
     try:
@@ -59,6 +65,197 @@ _RESERVED_DEVICE_NAMES = frozenset(
 _WINDOWS_INVALID_CHARS = frozenset('<>"|?*')
 # Windows ANSI API 的 best-fit 對應會把這些字元轉成 / \ . : （WorstFit）；NFKC 對不到的列在這裡。
 _BEST_FIT_SEPARATORS = frozenset("¥₩∕⁄⧵⧸⧹﹨＼／")
+
+DEFAULT_ALLOWED_OUTBOUND_HOSTS = frozenset({
+    "localhost",
+    "127.0.0.1",
+    "::1",
+    "github.com",
+    "api.github.com",
+    "pypi.org",
+    "files.pythonhosted.org",
+    "registry.npmjs.org",
+    "huggingface.co",
+    "crates.io",
+})
+
+_SCHEME_URL_RE = re.compile(r"(?i)(?:https?|ftp|ftps|ws|wss|sftp)://[^\s'\"<>|;&)]+")
+_HOSTNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$")
+_IPV4_DOTTED_RE = re.compile(r"^\d+\.\d+\.\d+\.\d+$")
+_OBFUSCATED_IP_RE = re.compile(r"^(?:0x[0-9a-f]+|\d+)$", re.IGNORECASE)
+_NET_COMMANDS = frozenset({"curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod"})
+_NET_VALUE_FLAGS = frozenset({
+    "-h", "--header", "-o", "--output", "-d", "--data", "--data-raw", "--data-binary",
+    "-x", "--request", "-u", "--user", "-a", "--user-agent", "-e", "--referer",
+    "-b", "--cookie", "-c", "--cookie-jar", "-t", "--tries", "--connect-timeout",
+    "--max-time", "-f", "--form", "-outfile", "-method", "-headers", "-body",
+    "-contenttype", "-timeoutsec", "-useragent",
+})
+_OPAQUE_HOST_CHARS = frozenset("$%{}`\\")
+
+
+def normalize_host(raw: str) -> Optional[str]:
+    """正規化主機名稱或 IP；遇到混淆 IP（整數／十六進位／八進位）、變數插值或控制字元回傳 None。"""
+    if not isinstance(raw, str):
+        return None
+    host = raw.strip()
+    if not host or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() or ch in _OPAQUE_HOST_CHARS for ch in host):
+        return None
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    elif "[" in host or "]" in host:
+        return None
+    host = host.rstrip(".").lower()
+    if not host:
+        return None
+    if _OBFUSCATED_IP_RE.match(host):
+        return None
+    if _IPV4_DOTTED_RE.match(host) and any(len(part) > 1 and part.startswith("0") for part in host.split(".")):
+        return None
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            return str(ip.ipv4_mapped)
+        return str(ip)
+    if not _HOSTNAME_RE.match(host):
+        return None
+    return host
+
+
+def is_host_allowed(host: str, allowed_hosts: Sequence[str]) -> bool:
+    """檢查主機是否符合白名單（支援精確比對與嚴格點邊界 `*.domain`）。"""
+    canon = normalize_host(host)
+    if canon is None:
+        return False
+    for rule in allowed_hosts:
+        if not isinstance(rule, str):
+            continue
+        item = rule.strip().lower()
+        if item.startswith("*."):
+            base = normalize_host(item[2:])
+            if base is not None and canon.endswith("." + base):
+                return True
+        else:
+            norm_rule = normalize_host(item)
+            if norm_rule is not None and canon == norm_rule:
+                return True
+    return False
+
+
+def _parse_url_authority(url: str) -> Tuple[Optional[str], bool]:
+    if any(ch in url for ch in _OPAQUE_HOST_CHARS):
+        return None, True
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None, True
+    if not parts.hostname:
+        return None, True
+    canon = normalize_host(parts.hostname)
+    if canon is None:
+        return None, True
+    return canon, False
+
+
+def _parse_bare_target(token: str) -> Tuple[Optional[str], bool]:
+    tok = token.strip().strip("'\"")
+    if not tok:
+        return None, False
+    if any(ch in tok for ch in _OPAQUE_HOST_CHARS):
+        return None, True
+    if "://" in tok:
+        return _parse_url_authority(tok)
+    if tok.startswith(("/", ".", "\\")) or (len(tok) >= 2 and tok[1] == ":" and tok[0].isalpha()):
+        return None, False
+    candidate = "http://" + tok
+    try:
+        parts = urlsplit(candidate)
+    except ValueError:
+        return None, True
+    raw_host = parts.hostname or ""
+    if not raw_host:
+        return None, False
+    # 必須看起來像 IP、localhost 或含點域名才當成網路目標，避免誤判普通檔名
+    looks_net = (
+        raw_host.lower() == "localhost"
+        or "." in raw_host
+        or ":" in raw_host
+        or bool(_OBFUSCATED_IP_RE.match(raw_host))
+    )
+    if not looks_net:
+        return None, False
+    canon = normalize_host(raw_host)
+    if canon is None:
+        return None, True
+    return canon, False
+
+
+def extract_command_hosts(command: str) -> Tuple[List[str], bool]:
+    """從 shell 指令靜態萃取外連主機清單與是否存在無法判讀（opaque）之目標。"""
+    hosts: List[str] = []
+    has_opaque = False
+    for match in _SCHEME_URL_RE.finditer(command):
+        canon, opaque = _parse_url_authority(match.group(0))
+        if opaque:
+            has_opaque = True
+        elif canon is not None and canon not in hosts:
+            hosts.append(canon)
+
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        tokens = command.split()
+
+    i = 0
+    while i < len(tokens):
+        base = Path(tokens[i].replace("\\", "/")).name.lower()
+        if base.endswith(".exe"):
+            base = base[:-4]
+        if base in _NET_COMMANDS:
+            j = i + 1
+            while j < len(tokens):
+                tok = tokens[j]
+                if tok in ("|", "||", "&&", ";"):
+                    break
+                low = tok.lower()
+                if low == "-uri" or low == "--url":
+                    if j + 1 < len(tokens):
+                        canon, opaque = _parse_bare_target(tokens[j + 1])
+                        if opaque:
+                            has_opaque = True
+                        elif canon is not None and canon not in hosts:
+                            hosts.append(canon)
+                        j += 2
+                        continue
+                    has_opaque = True
+                    break
+                if low.startswith("--url="):
+                    canon, opaque = _parse_bare_target(tok.split("=", 1)[1])
+                    if opaque:
+                        has_opaque = True
+                    elif canon is not None and canon not in hosts:
+                        hosts.append(canon)
+                    j += 1
+                    continue
+                if low in _NET_VALUE_FLAGS:
+                    j += 2
+                    continue
+                if tok.startswith("-"):
+                    j += 1
+                    continue
+                canon, opaque = _parse_bare_target(tok)
+                if opaque:
+                    has_opaque = True
+                elif canon is not None and canon not in hosts:
+                    hosts.append(canon)
+                j += 1
+            i = j
+            continue
+        i += 1
+    return hosts, has_opaque
 
 
 def _has_lookalike_or_control_char(raw_path: str) -> bool:
@@ -154,6 +351,7 @@ class ToolCallFirewall:
         allowed_roots: Sequence[str] = ("workspace/", "src/", "docs/", "tools/", "tests/"),
         write_tools: Sequence[str] = tuple(DEFAULT_WRITE_TOOLS),
         workspace_root: Optional[Path] = None,
+        allowed_hosts: Optional[Sequence[str]] = None,
     ) -> None:
         self.workspace_root = (workspace_root or Path.cwd()).resolve()
         if not self.workspace_root.is_dir():
@@ -162,6 +360,25 @@ class ToolCallFirewall:
                                     PureWindowsPath(r).drive or r.replace("\\", "/").startswith("/") or
                                     has_path_traversal(r) for r in allowed_roots):
             raise ValueError("allowed_roots 必須是非空 workspace 相對路徑清單")
+        self.allowed_hosts: Optional[Tuple[str, ...]] = None
+        if allowed_hosts is not None:
+            if (isinstance(allowed_hosts, (str, bytes)) or not allowed_hosts or
+                    any(not isinstance(h, str) or not h.strip() for h in allowed_hosts)):
+                raise ValueError("allowed_hosts 必須是非空主機白名單清單")
+            validated_hosts: List[str] = []
+            for h in allowed_hosts:
+                item = h.strip().lower()
+                if item.startswith("*."):
+                    base = normalize_host(item[2:])
+                    if base is None:
+                        raise ValueError(f"無效的 allowed_hosts 萬用字元規則：{h}")
+                    validated_hosts.append("*." + base)
+                else:
+                    norm = normalize_host(item)
+                    if norm is None:
+                        raise ValueError(f"無效的 allowed_hosts 主機名稱：{h}")
+                    validated_hosts.append(norm)
+            self.allowed_hosts = tuple(validated_hosts)
         self.allowed_roles: Set[str] = {r.strip() for r in allowed_roles if r.strip()}
         self.allowed_roots: Tuple[str, ...] = tuple(
             normalize_logical_path(r).rstrip("/") + "/" for r in allowed_roots if normalize_logical_path(r)
@@ -222,6 +439,11 @@ class ToolCallFirewall:
                 return False, "OUTSIDE_ALLOWED_ROOT", "解析後路徑不在 workspace 允許目錄內"
         except (OSError, ValueError, RuntimeError):
             return False, "INVALID_PATH", "無法解析路徑"
+
+        if tool == "run_command" and self.allowed_hosts is not None:
+            hosts, has_opaque = extract_command_hosts(call.get("command", ""))
+            if has_opaque or any(not is_host_allowed(h, self.allowed_hosts) for h in hosts):
+                return False, "UNKNOWN_OUTBOUND_HOST", "指令包含未列於外連白名單的主機或無法靜態判讀的目標"
 
         if TOOL_ACCESS[tool] == "write" or tool in self.write_tools:
             if not receipt or not isinstance(receipt, dict):
@@ -386,7 +608,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             data = _load_json(p.read_text(encoding="utf-8"))
             if not isinstance(data, dict) or not isinstance(data.get("invocations"), list) or not data["invocations"]:
                 raise ValueError("invocations 必須是非空清單")
-            for key in ("allowed_roles", "allowed_roots"):
+            for key in ("allowed_roles", "allowed_roots", "allowed_hosts"):
                 if key in data and (not isinstance(data[key], list) or not data[key] or
                                     any(not isinstance(x, str) or not x.strip() for x in data[key])):
                     raise ValueError(key + " 必須是非空字串清單")
@@ -398,6 +620,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
         fw = ToolCallFirewall(
             allowed_roles=data.get("allowed_roles", ("implementer", "maintainer")),
             allowed_roots=data.get("allowed_roots", ("workspace/", "src/", "docs/", "tools/", "tests/")),
+            allowed_hosts=data.get("allowed_hosts"),
         )
         for idx, item in enumerate(data.get("invocations", []), 1):
             ok, code, reason = fw.verify_call(item.get("call", {}), item.get("receipt"))
